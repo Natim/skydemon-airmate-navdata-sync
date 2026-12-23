@@ -96,6 +96,42 @@ def test_prune_reports_scan_and_purge(tmp_path: Path) -> None:
     assert not (stick / "old").exists()
 
 
+def test_sync_prunes_obsolete_files_before_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(usb.os, "sync", lambda: None)
+    src = tmp_path / "prepared"
+    stick = tmp_path / "LH D1000"
+    src.mkdir()
+    stick.mkdir()
+    (src / "new.txt").write_text("cycle-2", encoding="utf-8")
+    (stick / "old.txt").write_text("cycle-1", encoding="utf-8")
+
+    original = usb._copy_file
+
+    async def copy_after_prune(source, dest, ctx, on_bytes):
+        assert not (stick / "old.txt").exists()
+        await original(source, dest, ctx, on_bytes)
+
+    monkeypatch.setattr(usb, "_copy_file", copy_after_prune)
+    assert usb.sync(src, (stick,)) == 0
+    assert (stick / "new.txt").read_text(encoding="utf-8") == "cycle-2"
+    assert not (stick / "old.txt").exists()
+
+
+def test_sync_reports_aiofile_enospc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(usb.os, "sync", lambda: None)
+    src = tmp_path / "prepared"
+    stick = tmp_path / "LH D1000"
+    src.mkdir()
+    stick.mkdir()
+    (src / "a.txt").write_text("a", encoding="utf-8")
+
+    async def boom(*_args, **_kwargs):
+        raise SystemError("No space left on device (os error 28)")
+
+    monkeypatch.setattr(usb, "_copy_file", boom)
+    assert usb.sync(src, (stick,)) == 1
+
+
 def test_format_duration() -> None:
     assert usb._format_duration(0) == "0 s"
     assert usb._format_duration(59.4) == "59 s"

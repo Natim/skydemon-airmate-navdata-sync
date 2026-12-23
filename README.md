@@ -110,7 +110,9 @@ Raster/VFR-*.dcf                           raster VFR charts
 The copy checksums each file (blake2b) and writes only those whose bytes
 actually changed, in 4 MiB sequential chunks via `aiofile`. The staging folder
 is rebuilt from scratch every run, so timestamps are always new and a
-size+mtime comparison would recopy everything. Full sequential writes of
+size+mtime comparison would recopy everything. Files left over from the
+previous cycle are deleted after that check and before any write, so a
+nearly-full FAT-32 stick can take the new plates. Full sequential writes of
 changed files are easier on a FAT-32 stick than rsync's random block deltas,
 and opening the destination in place avoids a temp copy on a nearly-full
 volume. Several sticks (left and right SkyView) are updated in parallel, each

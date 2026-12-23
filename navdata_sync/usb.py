@@ -13,7 +13,9 @@ Instead we:
     that much more than random in-place deltas, and opening the dest with
     "wb" is still in-place (no temp copy), which matters on a nearly-full
     FAT-32 stick
-  * drop dest files that are no longer in the staging tree
+  * drop dest files that are no longer in the staging tree, after verifying
+    and before writing, so a cycle update can fit while the previous plates
+    are still on the stick
   * run one sequential writer per stick, in parallel, so LH and RH update
     at the same time without randomizing I/O on either device
 
@@ -344,9 +346,10 @@ async def _sync_target(
     wanted = {info.rel for info in manifest}
 
     try:
-        # Copy (and skip) first, then delete leftovers. Pruning tens of thousands
-        # of plates up front blocked the event loop, froze both bars at 0 %, and
-        # emptied the stick before anything was verified.
+        # Verify first, then drop leftovers, then copy. A cycle update replaces
+        # tens of thousands of plates: a nearly-full FAT-32 stick has no room
+        # for the new files while the previous cycle is still present. Prune
+        # runs in a worker thread so listing the stick does not freeze the bars.
         to_copy: list[_FileInfo] = []
         for info in manifest:
             dest = target / info.rel
@@ -363,20 +366,6 @@ async def _sync_target(
                     continue
             to_copy.append(info)
             progress.update(task_id, advance=1)
-
-        if to_copy:
-            copy_total = sum(info.size for info in to_copy)
-            progress.reset(task_id, total=max(copy_total, 1))
-            progress.update(task_id, phase="Copie", current="", unit="B")
-            for info in to_copy:
-                progress.update(task_id, phase="Copie", current=str(info.rel))
-                await _copy_file(
-                    prepared_dir / info.rel,
-                    target / info.rel,
-                    ctx,
-                    lambda n: _advance(progress, task_id, n),
-                )
-                report.copied += 1
 
         _restart_phase(progress, task_id, phase="Liste", total=None, unit="fichier")
 
@@ -396,8 +385,23 @@ async def _sync_target(
         report.deleted = len(extras)
         if extras:
             progress.log(f"🗑️  [{label}] {len(extras)} fichiers superflus")
+
+        if to_copy:
+            copy_total = sum(info.size for info in to_copy)
+            _restart_phase(progress, task_id, phase="Copie", total=max(copy_total, 1), unit="B")
+            for info in to_copy:
+                progress.update(task_id, phase="Copie", current=str(info.rel))
+                await _copy_file(
+                    prepared_dir / info.rel,
+                    target / info.rel,
+                    ctx,
+                    lambda n: _advance(progress, task_id, n),
+                )
+                report.copied += 1
+
         _finish(progress, task_id, "OK")
-    except OSError as exc:
+    except (OSError, SystemError) as exc:
+        # aiofile/caio reports vfat ENOSPC as SystemError("... (os error 28)").
         report.error = str(exc)
         _finish(progress, task_id, "Erreur", str(exc))
     return report
